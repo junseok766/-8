@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2023 산업연관표(연장표) 분석 시뮬레이터</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="container">
+      <h1>2023년 한국은행 산업연관표(연장표) 분석 시뮬레이터</h1>
+      <p class="subtitle">생산자가격 기준 · 통합대분류(33) / 통합중분류(83) / 통합소분류(165) / 기본부문(380) 지원 (Pyodide 기반 브라우저 연산)</p>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 1. 자료 불러오기 패널 -->
+    <section class="card" id="loader-section">
+      <h2>1. 투입산출표 자료 불러오기</h2>
+      <div class="status-bar" id="pyodide-status">
+        <span class="badge badge-wait">초기화 중</span>
+        <span id="status-text">브라우저 Python(Pyodide) 및 수치해석 엔진을 준비하고 있습니다...</span>
+      </div>
+
+      <div class="loader-grid">
+        <div class="loader-box">
+          <h3>방법 A. 저장소 기본 자료 불러오기 (GitHub Pages)</h3>
+          <p class="help-text">분류 체계를 선택한 뒤 버튼을 누르면 <code>data/</code> 폴더의 2023년 산업연관표를 즉시 로딩합니다.</p>
+          <div class="control-row">
+            <select id="preset-select" aria-label="산업분류 선택">
+              <option value="data/io-2023-major.xlsx">통합대분류 (33개 부문 · 고속 분석)</option>
+              <option value="data/io-2023-middle.xlsx">통합중분류 (83개 부문 · 표준 분석)</option>
+              <option value="data/io-2023-minor.xlsx">통합소분류 (165개 부문 · 세부 분석)</option>
+              <option value="data/io-2023-basic.xlsx">기본부문 (380개 부문 · 초정밀 분석)</option>
+            </select>
+            <button id="btn-load-preset" class="btn btn-primary" disabled>기본 자료 불러오기</button>
+          </div>
+        </div>
+
+        <div class="loader-box">
+          <h3>방법 B. 로컬 엑셀 파일(.xlsx) 직접 업로드</h3>
+          <p class="help-text">한국은행 2023년 산업연관표 원본 엑셀 파일(한글 파일명 가능)을 직접 선택하여 불러올 수 있습니다.</p>
+          <div class="control-row">
+            <input type="file" id="file-input" accept=".xlsx" />
+            <button id="btn-load-file" class="btn btn-secondary" disabled>선택 파일 불러오기</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="dataset-meta" class="meta-box hidden"></div>
+    </section>
+
+    <!-- 2. 시트 및 산업 부문 탐색 -->
+    <section class="card disabled-section" id="explorer-section">
+      <h2>2. 투입산출표 시트 확인 및 산업 부문 검색</h2>
+      <div class="explorer-controls">
+        <div class="field-group">
+          <label for="sheet-select">엑셀 시트 선택 (원표 및 유발계수표)</label>
+          <select id="sheet-select"></select>
+        </div>
+        <div class="field-group">
+          <label for="sector-search">산업 코드 / 상품명 검색</label>
+          <input type="text" id="sector-search" placeholder="예: 반도체, C09, 음식료, 0111, 건설..." />
+        </div>
+      </div>
+
+      <div class="split-view">
+        <div class="sector-list-wrap">
+          <div class="list-header">
+            <span>검색된 산업 부문 (<strong id="sector-count">0</strong>개)</span>
+            <span class="unit-tag">클릭 시 상세 프로파일 조회</span>
+          </div>
+          <ul id="sector-list" class="sector-list"></ul>
+        </div>
+
+        <div class="sector-detail-wrap">
+          <div id="sector-profile" class="profile-placeholder">
+            왼쪽 목록에서 산업 부문을 선택하면 투입·산출 구조, 부가가치율, 국산화율, 영향력·감응도 계수 및 전·후방 연쇄 상위 산업이 표시됩니다.
+          </div>
+        </div>
+      </div>
+
+      <details class="sheet-preview-details">
+        <summary>선택한 시트 원데이터 미리보기 (상위 25행 × 15열)</summary>
+        <div class="table-scroll" id="sheet-preview-table"></div>
+      </details>
+    </section>
+
+    <!-- 3. 산업연관분석 시뮬레이션 -->
+    <section class="card disabled-section" id="sim-section">
+      <h2>3. 정책·투자 충격 산업연관분석 시뮬레이터</h2>
+      <p class="help-text">
+        국산 역행렬 $(I - A^d)^{-1}$ 및 한국은행 공식 유발계수를 활용하여 최종수요(정부투자, 수출, 소비 등) 변동이 전 산업에 미치는 경제적 파급효과를 산출합니다.
+      </p>
+
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="tab-single">단일 산업 최종수요 충격 분석</button>
+        <button class="tab-btn" data-tab="tab-multi">복합 시나리오 (다중 산업 동시 투자)</button>
+        <button class="tab-btn" data-tab="tab-linkage">전·후방 연쇄효과 (영향력·감응도) 순위</button>
+      </div>
+
+      <!-- 탭 1: 단일 산업 충격 -->
+      <div class="tab-panel active" id="tab-single">
+        <div class="sim-form">
+          <div class="field-group">
+            <label for="sim-sector-select">충격 대상 산업 부문</label>
+            <select id="sim-sector-select"></select>
+          </div>
+          <div class="field-group">
+            <label for="sim-shock-amount">최종수요 증가액 (단위: 백만 원)</label>
+            <input type="number" id="sim-shock-amount" value="100000" step="1000" />
+            <small id="shock-krw-hint" class="hint-text">= 1,000억 원 (0.1조 원)</small>
+          </div>
+          <div class="field-group">
+            <label for="sim-shock-type">충격 유형 (국산 / 총수요)</label>
+            <select id="sim-shock-type">
+              <option value="domestic">국산 최종수요 충격 (표준: (I - Ad)⁻¹ 적용)</option>
+              <option value="total">총 최종수요 충격 (자급률 반영 국산전환 후 적용)</option>
+            </select>
+          </div>
+          <div class="field-group align-end">
+            <button id="btn-run-single" class="btn btn-primary">파급효과 계산 실행</button>
+          </div>
+        </div>
+        <div id="single-result"></div>
+      </div>
+
+      <!-- 탭 2: 복합 시나리오 -->
+      <div class="tab-panel" id="tab-multi">
+        <div class="multi-controls">
+          <select id="multi-sector-add"></select>
+          <input type="number" id="multi-amount-add" value="50000" placeholder="금액(백만 원)" />
+          <button id="btn-add-scenario" class="btn btn-secondary">+ 항목 추가</button>
+          <button id="btn-run-multi" class="btn btn-primary">복합 시나리오 분석 실행</button>
+        </div>
+        <table class="data-table" id="multi-basket-table">
+          <thead>
+            <tr>
+              <th>코드</th>
+              <th>산업 부문명</th>
+              <th class="num">투입 충격액 (백만 원)</th>
+              <th>삭제</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+        <div id="multi-result"></div>
+      </div>
+
+      <!-- 탭 3: 전후방 연쇄효과 -->
+      <div class="tab-panel" id="tab-linkage">
+        <div class="control-row">
+          <button id="btn-run-linkage" class="btn btn-primary">전체 산업 영향력·감응도 계수 산출</button>
+          <span class="unit-tag">기준: 평균 = 1.0000 (무단위 지수)</span>
+        </div>
+        <div id="linkage-result"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <div class="container">
+      <p>데이터 출처: 한국은행 경제통계시스템(ECOS) 2023년 산업연관표(연장표) · 금액 단위: 백만 원 / 계수 단위: 무차원 지수(원당 유발액)</p>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
